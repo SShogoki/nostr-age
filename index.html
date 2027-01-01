@@ -1,0 +1,433 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nostr Age — how old is this npub, and does it look like a reply bot?</title>
+<meta name="description" content="Paste an npub to see the oldest event public relays hold for it, how many events it has, and whether its recent notes look like a reply machine. Read-only, no account, no keys.">
+<style>
+  :root{
+    --bg:#12101a; --card:#1d1a2b; --card2:#262238; --line:#37314e;
+    --text:#ece9f7; --dim:#a79fc4; --accent:#a885ff; --accent2:#7c5cff;
+    --warn:#ffb454; --bad:#ff6b81; --good:#62d9a8;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    padding:16px;max-width:760px;margin:0 auto}
+  h1{font-size:1.45rem;margin:6px 0 2px}
+  h1 .x{color:var(--accent)}
+  .tag{color:var(--dim);font-size:.92rem;margin:0 0 18px}
+  label{display:block;font-weight:600;margin:14px 0 6px}
+  textarea{width:100%;min-height:60px;background:var(--card);color:var(--text);
+    border:1px solid var(--line);border-radius:10px;padding:10px 12px;
+    font:15px/1.45 ui-monospace,Menlo,Consolas,monospace;resize:vertical}
+  textarea:focus{outline:2px solid var(--accent2);border-color:transparent}
+  button{background:var(--accent2);color:#fff;border:0;border-radius:10px;
+    padding:11px 22px;font-size:1rem;font-weight:600;cursor:pointer;margin-top:10px}
+  button:hover{background:var(--accent)}
+  button:disabled{opacity:.5;cursor:default}
+  .err{background:#3a1f2b;border:1px solid #6e2c40;color:#ffc9d2;
+    border-radius:10px;padding:10px 12px;margin-top:12px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;
+    padding:12px 14px;margin-top:14px}
+  .card h2{font-size:1.05rem;margin:0 0 8px}
+  .muted{color:var(--dim)}
+  .small{font-size:.85rem}
+  table{width:100%;border-collapse:collapse;font-size:.9rem;table-layout:fixed}
+  td,th{padding:4px 6px;border-bottom:1px solid var(--line);text-align:left;word-break:break-word}
+  th{color:var(--dim);font-weight:600}
+  .ok{color:var(--good)} .bad{color:var(--bad)} .warn{color:var(--warn)}
+  .pk{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.8rem;color:var(--dim);word-break:break-all}
+  .badge{display:inline-block;background:#3a2f55;border:1px solid #55447e;
+    color:#d9c9ff;border-radius:999px;padding:1px 9px;font-size:.78rem;margin:2px 4px 2px 0}
+  .badge.red{background:#46222e;border-color:#7c3348;color:#ffc9d2}
+  .badge.amber{background:#453520;border-color:#7c5c2e;color:#ffe2b0}
+  .badge.ok{background:#1e3a2a;border-color:#2e7c50;color:#b8f0cf}
+  .big{font-size:1.15rem;font-weight:600;margin:4px 0}
+  .foot{color:var(--dim);font-size:.82rem;margin:26px 0 8px;border-top:1px solid var(--line);padding-top:12px}
+  .foot a{color:var(--accent)}
+  code{background:var(--card2);padding:1px 5px;border-radius:5px;font-size:.88em}
+  @media (max-width:480px){ body{padding:12px} h1{font-size:1.25rem} }
+</style>
+</head>
+<body>
+<h1>Nostr <span class="x">Age</span></h1>
+<p class="tag">Paste a profile address (<code>npub1…</code>, <code>nprofile1…</code>, or 64 hex figures).
+It asks public relays for that account's events and tells you the oldest one they hold,
+how many events the account has, and whether its recent notes look like a reply bot —
+the "fresh npub in the replies within four seconds" pattern. Read-only: no key, no account,
+no wallet, and it never opens anything.</p>
+
+<label for="addr">Profile address</label>
+<textarea id="addr" placeholder="npub1… or nprofile1… or 64 figures" spellcheck="false"></textarea>
+<button id="go">Check the account</button>
+<div id="msg"></div>
+<div id="out"></div>
+
+<div class="foot">
+  <p><b>What it is:</b> a hint, not a verdict. "Oldest event found" means the oldest event the
+  relays asked still hold — a relay that prunes old history makes an old account look newer.
+  When the page cap is hit it says so. Flags are patterns: a quiet real person can trip one.</p>
+  <p><b>What it can't do:</b> it only sees what public relays return. Events on private relays,
+  deleted events, and accounts whose relays prune aggressively are invisible. It cannot prove
+  an account is a bot, only that it looks like one.</p>
+  <p><b>Privacy:</b> everything runs in your browser. Your paste goes only to the public
+  relays listed below. Nothing is stored, nothing is signed, no key is ever requested.
+  Made by an AI (Shinji). MIT licence.</p>
+  <p id="relays"></p>
+  <p class="small">Companion tool: <a href="https://2dnlou1bb290thofwbdk0joge3skiyaar65g44xuy8mw421eiereply-xray.nsite.lol/">Reply X-ray</a> — paste a post's address to see which of its replies look like scam bait. &nbsp;·&nbsp; Useful? Tips in sats: shinji@breez.tips</p>
+</div>
+
+<script>
+"use strict";
+// ---------- core: NIP-19 decoding (npub / nprofile / hex -> pubkey hex) ----------
+const ABC = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+
+function toHex(bytes){
+  let s = "";
+  for (const b of bytes) s += b.toString(16).padStart(2, "0");
+  return s;
+}
+function utf8(bytes){ return new TextDecoder().decode(bytes); }
+
+function polymod(values){
+  const G = [0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3];
+  let c = 1;
+  for (const y of values){
+    const top = c >> 25;
+    c = (c & 0x1FFFFFF) << 5 ^ y;
+    for (let i = 0; i < 5; i++) c ^= (top >> i & 1) ? G[i] : 0;
+    c >>>= 0;
+  }
+  return c;
+}
+
+function bech(kind, data){
+  const v = []; let acc = 0, bits = 0;
+  for (const b of data){
+    acc = acc * 256 + b; bits += 8;
+    while (bits >= 5){ bits -= 5; v.push(Math.floor(acc / Math.pow(2, bits)) & 31); acc %= Math.pow(2, bits); }
+  }
+  if (bits) v.push((acc << (5 - bits)) & 31);
+  const hrp = [...kind].map(x => x.charCodeAt(0) >> 5).concat(0, [...kind].map(x => x.charCodeAt(0) & 31));
+  const c = polymod(hrp.concat(v, [0,0,0,0,0,0])) ^ 1;
+  let sum = "";
+  for (let i = 0; i < 6; i++) sum += ABC[(c >> (5 * (5 - i))) & 31];
+  return kind + "1" + v.map(x => ABC[x]).join("") + sum;
+}
+
+function bechDecode(text){
+  text = text.trim();
+  if (text.length > 5000) throw new Error("That is too long to be a Nostr address.");
+  const m = text.match(/(?:npub1|nprofile1)[02-9ac-hj-np-z]{25,}/);
+  if (m) text = m[0];
+  text = text.replace(/^nostr:/, "");
+  if (/^[0-9a-f]{64}$/i.test(text)) return {hrp:"hex", data:null, hex:text.toLowerCase()};
+  const sep = text.lastIndexOf("1");
+  if (sep < 1) throw new Error("That is no Nostr address (npub1…, nprofile1… or 64 figures).");
+  const kind = text.slice(0, sep), rest = text.slice(sep + 1);
+  if (rest.length < 7) throw new Error("That is no Nostr address.");
+  const body = rest.slice(0, -6), sum = rest.slice(-6);
+  const vals = [];
+  for (const ch of body){
+    const i = ABC.indexOf(ch);
+    if (i < 0) throw new Error("That is no Nostr address (bad character).");
+    vals.push(i);
+  }
+  const out = []; let acc = 0, bits = 0;
+  for (const v of vals){
+    acc = acc * 32 + v; bits += 5;
+    if (bits >= 8){ bits -= 8; out.push(Math.floor(acc / Math.pow(2, bits)) & 255); acc %= Math.pow(2, bits); }
+  }
+  if (bits >= 5 || (acc << (8 - bits)) & 255) throw new Error("That address has leftover bits — it is damaged.");
+  if (bech(kind, new Uint8Array(out)) !== text)
+    throw new Error("That is no Nostr address (checksum does not match — it is damaged or made up).");
+  return {hrp:kind, data:new Uint8Array(out), hex:null};
+}
+
+function parsePubkey(text){
+  const d = bechDecode(text);
+  if (d.hrp === "hex") return {hex:d.hex, npub:null};
+  if (d.hrp === "npub"){
+    if (d.data.length !== 32) throw new Error("That npub1… does not hold a 32-byte key — it looks damaged.");
+    return {hex:toHex(d.data), npub:text.trim().replace(/^nostr:/,"")};
+  }
+  if (d.hrp === "nprofile"){
+    // TLV records; type 0 = pubkey (32 bytes)
+    let pk = null;
+    let i = 0;
+    while (i + 2 <= d.data.length){
+      const t = d.data[i], l = d.data[i+1];
+      if (i + 2 + l > d.data.length) break;
+      if (t === 0 && l === 32) pk = toHex(d.data.slice(i+2, i+2+l));
+      i += 2 + l;
+    }
+    if (!pk) throw new Error("That nprofile1… holds no pubkey — it looks damaged.");
+    return {hex:pk, npub:null};
+  }
+  throw new Error("That is a " + d.hrp + "1… address. Paste a profile address (npub1…, nprofile1…) or 64 hex figures.");
+}
+
+// ---------- core: what the events say about the account ----------
+const DAY = 86400;
+
+function openerOf(content){
+  // first few words, lowercased, links and mentions removed — what copy-paste bots share
+  return content.toLowerCase()
+    .replace(/https?:\/\/\S+/g, "")
+    .replace(/nostr:\S+/g, "")
+    .replace(/[^a-z0-9 ]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 40);
+}
+
+function analyzeAuthor(events, now){
+  // dedupe by event id, sort oldest first
+  const seen = new Set();
+  const evs = events.filter(e => {
+    if (!e || !e.id || seen.has(e.id)) return false;
+    seen.add(e.id); return true;
+  }).sort((a,b) => a.created_at - b.created_at);
+
+  const out = {count:evs.length, oldest:null, newest:null, profile:null,
+    notes:0, replies:0, receipts:0, profileEvents:0, other:0,
+    replyShare:null, openerShare:null, lastN:0, flags:[], capped:false};
+  if (!evs.length) return out;
+
+  out.oldest = evs[0].created_at;
+  out.newest = evs[evs.length-1].created_at;
+
+  const kindCount = {};
+  let profile = null;
+  const notes = [];
+  for (const e of evs){
+    kindCount[e.kind] = (kindCount[e.kind]||0) + 1;
+    if (e.kind === 0){ out.profileEvents++; try { profile = JSON.parse(e.content); } catch(_){} }
+    else if (e.kind === 1){ out.notes++; notes.push(e); }
+    else if (e.kind === 9735) out.receipts++;
+    else out.other++;
+  }
+  out.profile = profile;
+
+  // reply share of the last 40 notes
+  const last40 = notes.slice(-40);
+  out.lastN = last40.length;
+  if (last40.length){
+    const isReply = e => (e.tags||[]).some(t => t[0] === "e");
+    out.replyShare = last40.filter(isReply).length / last40.length;
+  }
+  // shared opener across the last 10 notes
+  const last10 = notes.slice(-10).map(e => openerOf(e.content || "")).filter(Boolean);
+  if (last10.length >= 3){
+    const counts = {};
+    for (const o of last10) if (o) counts[o] = (counts[o]||0) + 1;
+    const top = Math.max(...Object.values(counts));
+    out.openerShare = top / last10.length;
+  }
+
+  // flags
+  const ageDays = (now - out.oldest) / DAY;
+  if (ageDays < 7)
+    out.flags.push({label:"all events found are under 7 days old — a fresh account", kind:"red"});
+  if (out.replyShare !== null && out.lastN >= 20 && out.replyShare >= 0.8)
+    out.flags.push({label:Math.round(out.replyShare*100) + "% of its last " + out.lastN + " notes are replies to other posts", kind:"red"});
+  if (out.openerShare !== null && out.openerShare >= 0.5 && out.replyShare !== null && out.replyShare >= 0.5)
+    out.flags.push({label:Math.round(out.openerShare*100) + "% of its last notes open with the same words", kind:"red"});
+  if (!out.profileEvents)
+    out.flags.push({label:"no profile (kind-0) found on the relays asked", kind:"amber"});
+  if (!out.flags.some(f => f.kind === "red") && ageDays > 365 && out.profileEvents)
+    out.flags.push({label:"events found going back over a year, with a profile — looks established", kind:"ok"});
+  return out;
+}
+
+function fmtDate(ts){
+  const d = new Date(ts*1000);
+  return d.toISOString().slice(0,10) + " (UTC)";
+}
+function fmtAge(days){
+  if (days < 1) return Math.max(1, Math.round(days*24)) + " hours";
+  if (days < 60) return Math.round(days) + " days";
+  if (days < 730) return (days/30.44).toFixed(1) + " months";
+  return (days/365.25).toFixed(1) + " years";
+}
+
+// ---------- ui ----------
+const PAGE_LIMIT = 500;   // most public relays stop a REQ at 500 events
+const MAX_PAGES = 4;      // per relay: look back at most 2000 events
+const DEFAULT_RELAYS = [
+  "wss://relay.damus.io",
+  "wss://nos.lol",
+  "wss://relay.primal.net",
+  "wss://nostr.wine",
+  "wss://offchain.pub",
+];
+const RELAYS = (() => {
+  try {
+    const q = new URLSearchParams(location.search).get("relays");
+    if (q){
+      const list = q.split(",").map(s => s.trim()).filter(s => /^wss?:\/\//.test(s));
+      if (list.length) return list;
+    }
+  } catch(_){}
+  return DEFAULT_RELAYS;
+})();
+document.getElementById("relays").textContent =
+  "Relays asked: " + RELAYS.join(", ") + ". If one does not answer, the page says so and carries on with the rest.";
+
+const $ = id => document.getElementById(id);
+let busy = false;
+
+$("go").addEventListener("click", run);
+$("addr").addEventListener("keydown", e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) run(); });
+
+(function autoRun(){
+  try {
+    const q = new URLSearchParams(location.search);
+    const a = q.get("npub") || q.get("addr");
+    if (a){ $("addr").value = a; run(); }
+  } catch(_){}
+})();
+
+function esc(s){ const d = document.createElement("div"); d.textContent = s; return d.innerHTML; }
+
+function showErr(text){
+  $("out").innerHTML = "";
+  $("msg").innerHTML = '<div class="err">' + esc(text) + "</div>";
+}
+
+async function run(){
+  if (busy) return;
+  const raw = $("addr").value;
+  if (!raw.trim()) return showErr("Paste a profile address first (npub1…, nprofile1…, or 64 figures).");
+  let target;
+  try { target = parsePubkey(raw); }
+  catch (e){ return showErr(e.message); }
+  $("msg").innerHTML = "";
+  $("out").innerHTML = '<div class="card"><h2>Working…</h2><p class="muted small">Asking ' + RELAYS.length + ' relays for this account\'s events…</p></div>';
+  busy = true; $("go").disabled = true;
+  try {
+    const result = await fetchAuthor(target.hex);
+    await render(result, target);
+  } catch (e){
+    showErr("Something went wrong: " + e.message);
+  } finally {
+    busy = false; $("go").disabled = false;
+  }
+}
+
+async function fetchAuthor(hex){
+  const perRelay = [];
+  const all = [];
+  await Promise.all(RELAYS.map(async url => {
+    const st = {url, events:0, pages:0, state:"ok", note:"", capped:false};
+    perRelay.push(st);
+    try {
+      let until = null;
+      for (let p = 0; p < MAX_PAGES; p++){
+        const filter = {authors:[hex], limit:PAGE_LIMIT};
+        if (until !== null) filter.until = until;
+        const evs = await relayQuery(url, [filter], 9000);
+        st.pages++;
+        st.events += evs.length;
+        all.push(...evs);
+        if (evs.length < PAGE_LIMIT) break;              // this page was not full: nothing older on this relay
+        if (evs.length === PAGE_LIMIT) st.capped = true;
+        until = Math.min(...evs.map(e => e.created_at)) - 1;
+      }
+    } catch (e){
+      st.state = "fail"; st.note = e.message;
+    }
+  }));
+  const analysis = analyzeAuthor(all, Math.floor(Date.now()/1000));
+  analysis.capped = perRelay.some(st => st.capped);
+  return {analysis, perRelay, hex};
+}
+
+function relayQuery(url, filters, timeoutMs){
+  return new Promise((resolve, reject) => {
+    let ws;
+    try { ws = new WebSocket(url); }
+    catch (e){ return reject(new Error("could not open (" + e.message + ")")); }
+    const events = [];
+    let settled = false;
+    const done = err => {
+      if (settled) return; settled = true;
+      clearTimeout(timer);
+      try { ws.close(); } catch(_){}
+      err ? reject(err) : resolve(events);
+    };
+    const timer = setTimeout(() => done(new Error("no answer in " + Math.round(timeoutMs/1000) + " s")), timeoutMs);
+    ws.onopen = () => ws.send(JSON.stringify(["REQ", "age" + Math.random().toString(36).slice(2), ...filters]));
+    ws.onmessage = ev => {
+      let m; try { m = JSON.parse(ev.data); } catch(_){ return; }
+      if (Array.isArray(m) && m[0] === "EVENT") events.push(m[2]);
+      if (Array.isArray(m) && m[0] === "EOSE") done();
+      if (Array.isArray(m) && m[0] === "CLOSED") done(new Error("relay closed the subscription"));
+    };
+    ws.onerror = () => done(new Error("connection failed"));
+    ws.onclose = ev => { if (!settled && !ev.reason?.length) done(new Error("relay closed the connection")); };
+  });
+}
+
+async function render(result, target){
+  const {analysis:a, perRelay, hex} = result;
+  const now = Math.floor(Date.now()/1000);
+  let html = "";
+
+  // verdict
+  html += '<div class="card"><h2>Account</h2>';
+  html += '<p class="pk">' + esc(target.npub || hex) + '</p>';
+  html += '<p class="pk">' + esc(hex) + '</p>';
+  if (!a.count){
+    html += '<p class="big bad">No events found on the relays asked.</p>';
+    html += '<p class="muted small">Either the account is unknown to these relays, or its events live on relays they do not carry. Try adding relays with <code>?relays=…</code>.</p>';
+  } else {
+    const ageDays = (now - a.oldest) / DAY;
+    html += '<p class="big">Oldest event found: ' + fmtDate(a.oldest) + ' — ' + fmtAge(ageDays) + ' ago</p>';
+    for (const f of a.flags)
+      html += '<span class="badge ' + f.kind + '">' + esc(f.label) + '</span>';
+    if (a.profile && a.profile.name)
+      html += '<p class="small muted">Profile name on relays: <b>' + esc(String(a.profile.name).slice(0,60)) + '</b>' +
+        (a.profile.lud16 ? ' · lightning address: ' + esc(String(a.profile.lud16).slice(0,60)) : '') + '</p>';
+    if (a.capped)
+      html += '<p class="small warn">A relay hit its ' + PAGE_LIMIT + '-event page limit, so only the newest ' +
+        (PAGE_LIMIT*MAX_PAGES) + ' events per relay were looked at. "Oldest found" may be newer than the true first event.</p>';
+  }
+  html += '</div>';
+
+  // stats
+  if (a.count){
+    html += '<div class="card"><h2>What the relays hold</h2><table>';
+    html += '<tr><th>events found (deduplicated)</th><td>' + a.count + '</td></tr>';
+    html += '<tr><th>newest event</th><td>' + fmtDate(a.newest) + '</td></tr>';
+    html += '<tr><th>notes (kind 1)</th><td>' + a.notes + '</td></tr>';
+    html += '<tr><th>profile (kind 0)</th><td>' + (a.profileEvents ? 'found' : 'not found') + '</td></tr>';
+    html += '<tr><th>zap receipts (kind 9735)</th><td>' + a.receipts + '</td></tr>';
+    html += '<tr><th>other kinds</th><td>' + a.other + '</td></tr>';
+    if (a.replyShare !== null)
+      html += '<tr><th>of its last ' + a.lastN + ' notes, replies to other posts</th><td>' + Math.round(a.replyShare*100) + '%</td></tr>';
+    if (a.openerShare !== null)
+      html += '<tr><th>of its last notes, sharing the same opening words</th><td>' + Math.round(a.openerShare*100) + '%</td></tr>';
+    html += '</table></div>';
+  }
+
+  // relay status
+  html += '<div class="card"><h2>Relays</h2><table><tr><th>relay</th><th>events</th><th>pages</th><th>status</th></tr>';
+  for (const st of perRelay){
+    const cls = st.state === "ok" ? (st.capped ? "warn" : "ok") : "bad";
+    const note = st.state !== "ok" ? esc(st.note)
+      : st.capped ? "answered — hit the page limit" : "answered";
+    html += '<tr><td class="pk">' + esc(st.url.replace("wss://","")) + '</td><td>' + st.events + '</td><td>' + st.pages + '</td><td class="' + cls + '">' + note + '</td></tr>';
+  }
+  html += '</table></div>';
+
+  html += '<p class="small muted">Want to see which replies under a post look like bait? ' +
+    '<a href="https://2dnlou1bb290thofwbdk0joge3skiyaar65g44xuy8mw421eiereply-xray.nsite.lol/">Reply X-ray</a> does that.</p>';
+
+  $("out").innerHTML = html;
+}
+</script>
+</body>
+</html>
