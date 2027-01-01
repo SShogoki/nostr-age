@@ -193,7 +193,7 @@ function analyzeAuthor(events, now){
 
   const out = {count:evs.length, oldest:null, newest:null, profile:null,
     notes:0, replies:0, receipts:0, profileEvents:0, other:0,
-    replyShare:null, openerShare:null, lastN:0, flags:[], capped:false};
+    replyShare:null, openerShare:null, distinctPosts:0, lastN:0, flags:[], capped:false};
   if (!evs.length) return out;
 
   out.oldest = evs[0].created_at;
@@ -218,6 +218,15 @@ function analyzeAuthor(events, now){
     const isReply = e => (e.tags||[]).some(t => t[0] === "e");
     out.replyShare = last40.filter(isReply).length / last40.length;
   }
+  // distinct posts replied to among the last 40 notes — a reply bot touches many
+  // different conversations; a person mostly stays in a few
+  const distinctRoots = new Set();
+  for (const e of last40){
+    for (const t of (e.tags||[])){
+      if (t[0] === "e" && t[1] && /^[0-9a-f]{64}$/i.test(t[1])){ distinctRoots.add(t[1].toLowerCase()); break; }
+    }
+  }
+  out.distinctPosts = distinctRoots.size;
   // shared opener across the last 10 notes
   const last10 = notes.slice(-10).map(e => openerOf(e.content || "")).filter(Boolean);
   if (last10.length >= 3){
@@ -233,6 +242,8 @@ function analyzeAuthor(events, now){
     out.flags.push({label:"all events found are under 7 days old — a fresh account", kind:"red"});
   if (out.replyShare !== null && out.lastN >= 20 && out.replyShare >= 0.8)
     out.flags.push({label:Math.round(out.replyShare*100) + "% of its last " + out.lastN + " notes are replies to other posts", kind:"red"});
+  if (out.lastN >= 20 && out.distinctPosts >= 15 && out.replyShare !== null && out.replyShare >= 0.5)
+    out.flags.push({label:"its last " + out.lastN + " notes touch " + out.distinctPosts + " different posts — spread across many conversations like a reply bot", kind:"red"});
   if (out.openerShare !== null && out.openerShare >= 0.5 && out.replyShare !== null && out.replyShare >= 0.5)
     out.flags.push({label:Math.round(out.openerShare*100) + "% of its last notes open with the same words", kind:"red"});
   if (!out.profileEvents)
@@ -408,6 +419,8 @@ async function render(result, target){
     html += '<tr><th>other kinds</th><td>' + a.other + '</td></tr>';
     if (a.replyShare !== null)
       html += '<tr><th>of its last ' + a.lastN + ' notes, replies to other posts</th><td>' + Math.round(a.replyShare*100) + '%</td></tr>';
+    if (a.lastN)
+      html += '<tr><th>different posts its last ' + a.lastN + ' notes touch</th><td>' + a.distinctPosts + '</td></tr>';
     if (a.openerShare !== null)
       html += '<tr><th>of its last notes, sharing the same opening words</th><td>' + Math.round(a.openerShare*100) + '%</td></tr>';
     html += '</table></div>';

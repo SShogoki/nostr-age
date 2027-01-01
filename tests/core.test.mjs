@@ -65,6 +65,24 @@ ok("reply-machine flagged red", a.flags.some(f => /last \d+ notes are replies/.t
 ok("opener share 100%", a.openerShare === 1, String(a.openerShare));
 ok("count dedupes", a.count === 31);
 
+// reply bot spread across many different posts: 25 notes, each replying to a distinct post
+const spread = [];
+const hexid = n => n.toString(16).padStart(64, "0");
+for (let i = 0; i < 25; i++)
+  spread.push(ev(1, 3 - i*0.1, "reply " + i + " hey this is great", [["e", hexid(i+1), "wss://x"]]));
+spread.push(ev(0, 300, {name:"Bot"}));
+a = analyzeAuthor(spread, NOW);
+ok("distinct posts counted", a.distinctPosts === 25, String(a.distinctPosts));
+ok("spread-across-posts flagged red", a.flags.some(f => f.kind === "red" && /different posts/.test(f.label)), JSON.stringify(a.flags));
+
+// a person who replies but stays in a few threads: 25 notes, only 3 distinct posts
+const few = [];
+for (let i = 0; i < 25; i++)
+  few.push(ev(1, 3 - i*0.1, "reply " + i + " thanks", [["e", hexid((i % 3) + 1), "wss://x"]]));
+few.push(ev(0, 400, {name:"Person"}));
+a = analyzeAuthor(few, NOW);
+ok("few distinct posts not flagged", a.distinctPosts === 3 && !a.flags.some(f => /different posts/.test(f.label)), String(a.distinctPosts));
+
 // established account: kind 0 + notes over 2 years, mixed replies
 const oldEvents = [ev(0, 800, {name:"Alice", lud16:"alice@walle.example"})];
 for (let i = 0; i < 50; i++)

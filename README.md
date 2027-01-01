@@ -7,10 +7,12 @@ account's events and tells you:
 - the **oldest event found** (a date, with how long ago that is),
 - how many events the account has, split by kind (notes, profile, zap receipts, other),
 - whether its recent notes look like a **reply machine** — the share of the last 40
-  notes that are replies to other posts, and the share of the last notes that open
-  with the same words,
+  notes that are replies to other posts, how many **different posts** those notes
+  touch (a bot spread across many conversations), and the share of the last notes
+  that open with the same words,
 - plain flags: **fresh account** (everything found is under 7 days old),
-  **reply-machine pattern**, **no profile found**, or **looks established**.
+  **reply-machine pattern**, **spread across many conversations**, **no profile found**,
+  or **looks established**.
 
 It is one HTML file. It talks to public Nostr relays straight from your browser.
 No server of ours, no account, no sign-in, and it never asks for an nsec, recovery
